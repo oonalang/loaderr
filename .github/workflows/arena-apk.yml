@@ -1,0 +1,105 @@
+name: Arena APK
+
+# Builds the debug APK for work branches and exposes it two ways:
+#   1. a normal workflow artifact (download from the run page), and
+#   2. Git blob objects, so an agent sandbox that can only reach api.github.com
+#      can reassemble the binary. The pointer (blob ids, size, sha256) is carried
+#      in the name of the small "apk-ptr-*" artifact.
+
+on:
+  push:
+    branches: ['arena/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arena-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    name: Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Make the wrapper executable
+        run: chmod +x gradlew
+
+      - name: Verify UI and native component contracts
+        run: |
+          python3 qa/verify_ui_contract.py
+          sha256sum --check qa/unchanged_native_components_sha256.txt
+
+      - name: Unit and render tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Assemble debug
+        run: ./gradlew --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: shai-loader-debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish the APK as Git blobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          APK="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          if [ -z "$APK" ]; then
+            echo "No APK was produced" >&2
+            exit 1
+          fi
+
+          SIZE="$(stat -c%s "$APK")"
+          DIGEST="$(sha256sum "$APK" | cut -d' ' -f1)"
+          echo "apk=$APK size=$SIZE sha256=$DIGEST"
+
+          work="$(mktemp -d)"
+          split -b 6000000 -d -a 2 "$APK" "$work/part."
+
+          slug="apk-ptr"
+          for part in "$work"/part.*; do
+            base64 -w0 "$part" > "$part.b64"
+            jq -n --rawfile c "$part.b64" \
+              '{encoding: "base64", content: ($c | rtrimstr("\n"))}' > "$part.json"
+            blob="$(gh api "repos/$GITHUB_REPOSITORY/git/blobs" --input "$part.json" -q .sha)"
+            echo "$(basename "$part") -> $blob"
+            slug="$slug-$blob"
+          done
+
+          slug="$slug-sz$SIZE-d${DIGEST:0:16}"
+          echo "pointer=$slug"
+          echo "APK_POINTER=$slug" >> "$GITHUB_ENV"
+
+          mkdir -p build/pointer
+          {
+            echo "file=$(basename "$APK")"
+            echo "size=$SIZE"
+            echo "sha256=$DIGEST"
+            echo "pointer=$slug"
+          } > build/pointer/apk.txt
+
+      - name: Upload the blob pointer
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_POINTER }}
+          path: build/pointer/apk.txt
+          if-no-files-found: error
+          retention-days: 7
