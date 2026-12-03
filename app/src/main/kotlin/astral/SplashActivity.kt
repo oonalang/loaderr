@@ -8,14 +8,12 @@ import android.view.Choreographer
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityOptionsCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import java.net.NetworkInterface
 
 
 class SplashActivity : AppCompatActivity() {
@@ -28,40 +26,6 @@ class SplashActivity : AppCompatActivity() {
     private lateinit var permissionLauncher: ActivityResultLauncher<String>
     private var leaving = false
     private var checksSettled = false
-
-    companion object {
-        var detectedVpn: String? = null
-
-        fun getDetectedVPN(): String? {
-            return try {
-                NetworkInterface.getNetworkInterfaces()?.toList()?.firstOrNull { net ->
-                    net.isUp &&
-                    net.interfaceAddresses.isNotEmpty() &&
-                    (
-                        (net.name.contains("tun", true) ||
-                        net.name.contains("ppp", true) ||
-                        net.name.contains("wg", true) ||
-                        net.name.contains("tap", true)) &&
-                        !net.name.contains("vowifi", true) &&
-                        !net.name.contains("rmnet", true)
-                    )
-                }?.name
-            } catch (e: Exception) {
-                null
-            }
-        }
-
-        fun showDialog(context: AppCompatActivity, title: String, message: String) {
-            AlertDialog.Builder(context, R.style.DarkAlertDialog)
-                .setTitle(title)
-                .setMessage(message)
-                .setCancelable(false)
-                .setPositiveButton("OK") { _, _ ->
-                    context.finish()
-                }
-                .show()
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
@@ -143,15 +107,6 @@ class SplashActivity : AppCompatActivity() {
     private fun openLoader() {
         if (leaving || isFinishing || isDestroyed) return
         leaving = true
-        detectedVpn = getDetectedVPN()
-        if (detectedVpn != null) {
-            showDialog(
-                this,
-                "VPN detected",
-                "Detected VPN Interface:\n$detectedVpn\n\nPlease disable your VPN and try again."
-            )
-            return
-        }
         startActivity(
             Intent(this, MainActivity::class.java),
             ActivityOptionsCompat.makeCustomAnimation(this, R.anim.fade_in, R.anim.fade_out).toBundle()
