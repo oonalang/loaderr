@@ -10,6 +10,8 @@ JDK 17 and Android SDK 35 are required. Run `./gradlew assembleDebug`.
 
 This branch targets `https://ethnir.x10.mx`. Authentication uses protocol v2, build 1, a random nonce and a signed device-bound lease. The pinned public RSA key matches the panel archive; no private key is included.
 
+VPN connections are allowed. The splash screen and license redemption no longer reject tunnel interfaces such as TUN, WireGuard or PPP. HTTPS certificate validation and RSA verification remain mandatory; a VPN that breaks connectivity or TLS can still prevent authentication.
+
 The loader reads the dynamic categories in `/online-release.php?action=catalog`, verifies each published release through `action=manifest`, and polls `action=revision` every 15 seconds while signed in. Tap the library count to refresh manually. Unpublished and inactive categories cannot be downloaded.
 
 Downloads are verified against the signed release ID, status, size and SHA-256, then saved under the app-private `files/verified-releases` directory.
