@@ -14,6 +14,6 @@ The loader reads the dynamic categories in `/online-release.php?action=catalog`,
 
 Downloads are verified against the signed release ID, status, size and SHA-256, then saved under the app-private `files/verified-releases` directory.
 
-The ETHNIR release schema does not contain the legacy runtime package or JNI entry metadata. This branch does not attempt runtime execution; it is a verified panel client and release downloader. The existing native command builder and native assets are unchanged. No per-category free/premium mapping is defined in the recovered backend; the server should enforce release authorization if categories need separate entitlements.
+The downloaded release enables a **Launch game** action. This action checks the current signed manifest, validates the license again, checks the cached file against the signed size and SHA-256, and requests Android to open CODM Garena (`com.garena.game.codm`). After a successful launch request, the button becomes **Launch again**. These actions **do not inject** the library. ETHNIR releases lack the legacy runtime injection `KEY` field; the existing native command builder and assets are unchanged and remain disconnected. No per-category free/premium mapping is defined in the recovered backend; the server should enforce release authorization if categories require separate entitlements.
 
 Live panel access, Android compilation and device testing are not verified in this environment.
