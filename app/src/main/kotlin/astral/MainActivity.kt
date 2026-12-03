@@ -105,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private val licenseValidator by lazy { PanelLicenseValidator(contentResolver) }
     private val assetExtractor by lazy { AssetExtractor(assets, cacheDir) }
     private var isReadyToInject: Boolean = false
+    private var nativeRunCompleted = false
     private var remoteLibrarySize: Int = 0
     private var selectedLibrary = SelectedLibrary()
     private var delaySeconds: Int = 0
@@ -334,11 +335,8 @@ class MainActivity : AppCompatActivity() {
 
         loginButton.setOnClickListener {
             sounds.play(if (licenseVerified) ShaiSounds.Cue.CLAY_TAP else ShaiSounds.Cue.PAPER)
-            if (isReadyToInject) {
+            if (isReadyToInject && !isPreparingLibrary) {
                 injectLibrary(LIBRARY_FILE_NAME)
-                showToast("Injecting, please wait...")
-                loginButton.isEnabled = false
-                setInjectionControlsEnabled(false)
             } else if (licenseVerified) {
                 if (isPreparingLibrary) {
                     showToast("Preparing your library…")
@@ -514,16 +512,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         hideKeyboard()
-        val detectedVpn = SplashActivity.getDetectedVPN()
-        if (detectedVpn != null) {
-            SplashActivity.showDialog(
-                this,
-                "VPN DETECTED",
-                "Detected VPN Interface:\n$detectedVpn\n\nPlease disable your VPN and try again."
-            )
-        } else {
-            validateLicense(licenseKey)
-        }
+        validateLicense(licenseKey)
     }
 
     private fun forgetRememberedKey() {
@@ -609,6 +598,7 @@ class MainActivity : AppCompatActivity() {
         if (::librarySpinner.isInitialized) updateSpinnerWithFilteredData()
         refreshLibraryDrawer()
         isReadyToInject = false
+        nativeRunCompleted = false
         findViewById<View>(R.id.license_section).visibility = View.VISIBLE
         findViewById<View>(R.id.success_section).visibility = View.GONE
         hideSuccessDetail()
@@ -1390,7 +1380,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             loginButton.isEnabled = true
             if (licenseVerified) {
-                loginButton.text = if (isReadyToInject) "Inject" else "Prepare library"
+                loginButton.text = if (isReadyToInject) {
+                    if (nativeRunCompleted) "Reinject" else "Inject"
+                } else "Prepare library"
             } else if (!isReadyToInject) {
                 loginButton.text = "Redeem key"
             }
@@ -1404,6 +1396,7 @@ class MainActivity : AppCompatActivity() {
 
             isPreparingLibrary = false
             isReadyToInject = false
+            nativeRunCompleted = false
             remoteLibrarySize = 0
             File(cacheDir, LIBRARY_FILE_NAME).delete()
             hideSuccessDetail()
@@ -1688,51 +1681,80 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun proceedWithDownload() {
-        val currentLibrary = selectedLibrary.name
+        val selected = selectedLibrary
         isPreparingLibrary = true
         refreshLibraryCardStatus()
         librarySpinner.isEnabled = false
-        if (selectedLibrary.type != redeemedGame) {
+        loginButton.isEnabled = false
+        setInjectionControlsEnabled(false)
+        if (selected.type != redeemedGame) {
             resetLoginState("This library is not assigned to your key", focusKey = false)
             return
         }
-        if (selectedLibrary.downloadUrl.isBlank()) {
-            resetLoginState("Library download URL unavailable", focusKey = false)
+        if (selected.downloadUrl.isBlank()) {
+            isPreparingLibrary = false
+            loginButton.isEnabled = true
+            librarySpinner.isEnabled = true
+            setSuccessDetail("The SHAI catalog does not provide a library download URL.")
             return
         }
-
-        val detectedVpn = SplashActivity.getDetectedVPN()
-        if (detectedVpn == null) {
-            downloadLibraryIfNeeded(this@MainActivity, selectedLibrary.downloadUrl, LIBRARY_FILE_NAME) { success, failure ->
-                if (currentLibrary != selectedLibrary.name || !licenseVerified) return@downloadLibraryIfNeeded
-                if (success) {
-                    showToast("Download successful")
+        if (selected.jniKey.isBlank() || selected.gamePackage.isBlank() ||
+            (selected.architecture != "32bit" && selected.architecture != "64bit")) {
+            isPreparingLibrary = false
+            loginButton.isEnabled = true
+            librarySpinner.isEnabled = true
+            setSuccessDetail("The SHAI catalog entry is missing KEY, GAME or valid ARCH metadata.")
+            return
+        }
+        downloadLibraryIfNeeded(this, selected.downloadUrl, LIBRARY_FILE_NAME) { success, failure ->
+            if (selectedLibrary != selected || !licenseVerified) return@downloadLibraryIfNeeded
+            if (!success) {
+                isPreparingLibrary = false
+                isReadyToInject = false
+                nativeRunCompleted = false
+                librarySpinner.isEnabled = true
+                loginButton.text = "Retry download"
+                loginButton.isEnabled = true
+                setSuccessDetail(failure ?: "Could not download the library.")
+                refreshLibraryCardStatus()
+                return@downloadLibraryIfNeeded
+            }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val extraction = runCatching {
                     assetExtractor.extractAll()
-                    if (!isLibraryReady()) {
-                        resetLoginState("FAILED TO LOAD RUNTIME LIBRARY", focusKey = false)
-                        isReadyToInject = false
-                        isPreparingLibrary = false
-                        refreshLibraryCardStatus()
-                    } else {                            lifecycleScope.launch(Dispatchers.Main) {
-                            delay(2500)
-                            if (currentLibrary != selectedLibrary.name || !licenseVerified) return@launch
+                    val library = File(cacheDir, LIBRARY_FILE_NAME)
+                    if (!library.isFile || library.length() != remoteLibrarySize.toLong() ||
+                        remoteLibrarySize <= 0) throw java.io.IOException("Downloaded library failed validation")
+                    val loaderName = if (selected.architecture == "32bit") "libloader32.so" else "libloader64.so"
+                    val executable = File(cacheDir, loaderName)
+                    if (!executable.isFile || executable.length() == 0L)
+                        throw java.io.IOException("Required native loader asset is missing")
+                    if (!executable.canExecute() && !executable.setExecutable(true, true))
+                        throw java.io.IOException("Native loader is not executable")
+                }
+                withContext(Dispatchers.Main) {
+                    if (selectedLibrary != selected || !licenseVerified) return@withContext
+                    isPreparingLibrary = false
+                    librarySpinner.isEnabled = true
+                    extraction.fold(
+                        onSuccess = {
+                            isReadyToInject = true
+                            nativeRunCompleted = false
                             loginButton.text = "Inject"
-                            setSuccessDetail("$currentLibrary is ready. Tap Inject when you are ready.")
-                            showToast("Ready to inject")
-
-
-                            sounds.play(ShaiSounds.Cue.READY)
                             loginButton.isEnabled = true
                             setInjectionControlsEnabled(true)
-                            isReadyToInject = true
-                            isPreparingLibrary = false
-                            librarySpinner.isEnabled = true
-                            refreshLibraryCardStatus()
+                            setSuccessDetail("${selected.name} is downloaded. Tap Inject to run the native loader.")
+                            sounds.play(ShaiSounds.Cue.READY)
+                        },
+                        onFailure = { error ->
+                            isReadyToInject = false
+                            nativeRunCompleted = false
+                            loginButton.text = "Retry download"
+                            loginButton.isEnabled = true
+                            setSuccessDetail(error.message ?: "Unable to prepare the native runtime")
                         }
-                    }
-                } else {
-                    resetLoginState(failure ?: "FAILED TO DOWNLOAD, RETRY AGAIN.", focusKey = false)
-                    isReadyToInject = false
+                    )
+                    refreshLibraryCardStatus()
                 }
             }
         }
@@ -1744,53 +1766,74 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun injectLibrary(libraryFileName: String) {
-        val appCacheDir = cacheDir.absolutePath
-        val outputFile = File(appCacheDir, libraryFileName)
-        if (!outputFile.exists() || outputFile.length().toInt() != remoteLibrarySize) {
-            return
-        }
-
-        val cacheDirectory = File(cacheDir.absolutePath)
-        cacheDirectory.setReadable(true, false)
-        cacheDirectory.setWritable(true, false)
-        cacheDirectory.setExecutable(true, false)
-        cacheDirectory.listFiles()?.forEach { file ->
-            file.setExecutable(true, false)
-        }
-        if (!isLibraryReady()) {
-            resetLoginState("FAILED TO LOAD RUNTIME LIBRARY", focusKey = false)
-            return
-        }
-        val injectionCommand = InjectionCommandBuilder.build(
-            cacheDirectory = cacheDirectory,
-            library = selectedLibrary,
-            libraryFileName = libraryFileName,
-            injectionMethod = injectionMethod,
-            hasRootAccess = commandRunner.hasRootAccess()
-        )
-        if (loaderPreferences.isAutoMode()) {
-            launchGame(selectedLibrary.gamePackage)
-            lifecycleScope.launch(Dispatchers.Main) {
-                delay(1000)
-                delay(delaySeconds * 1000L)
-                commandRunner.run(injectionCommand)
-                scheduleInjectionStatus()
+        if (!licenseVerified || isPreparingLibrary || !isReadyToInject) return
+        val selected = selectedLibrary
+        val key = redeemedKey ?: return
+        val game = redeemedGame ?: return
+        isPreparingLibrary = true
+        loginButton.isEnabled = false
+        setInjectionControlsEnabled(false)
+        loginButton.text = "Verifying…"
+        lifecycleScope.launch {
+            val preflight = withContext(Dispatchers.IO) {
+                runCatching {
+                    val response = licenseValidator.validate(key, PANEL_URL, game)
+                    if (!licenseValidator.isSuccess(response))
+                        throw java.io.IOException(response)
+                    val output = File(cacheDir, libraryFileName)
+                    if (!output.isFile || remoteLibrarySize <= 0 ||
+                        output.length() != remoteLibrarySize.toLong())
+                        throw java.io.IOException("Library file size changed. Download again.")
+                    val cmd = InjectionCommandBuilder.build(
+                        cacheDirectory = cacheDir,
+                        library = selected,
+                        libraryFileName = libraryFileName,
+                        injectionMethod = injectionMethod,
+                        hasRootAccess = commandRunner.hasRootAccess()
+                    )
+                    cmd
+                }
             }
-        } else {
-            commandRunner.run(injectionCommand)
-            scheduleInjectionStatus()
-        }
-    }
-
-    private fun scheduleInjectionStatus() {
-        lifecycleScope.launch(Dispatchers.Main) {
-            delay(3000)
-            showToast("Injection completed")
-            loginButton.text = "Inject again"
-            delay(5000)
-            loginButton.text = "Inject again"
-            loginButton.isEnabled = true
-            setInjectionControlsEnabled(true)
+            if (!licenseVerified || selectedLibrary != selected || redeemedKey != key) {
+                isPreparingLibrary = false
+                return@launch
+            }
+            val command = preflight.getOrElse { error ->
+                isPreparingLibrary = false
+                loginButton.isEnabled = true
+                setInjectionControlsEnabled(true)
+                loginButton.text = if (nativeRunCompleted) "Reinject" else "Inject"
+                setSuccessDetail(error.message ?: "Could not validate the native loader command")
+                return@launch
+            }
+            if (loaderPreferences.isAutoMode()) {
+                if (!launchGame(selected.gamePackage)) {
+                    isPreparingLibrary = false
+                    loginButton.isEnabled = true
+                    setInjectionControlsEnabled(true)
+                    loginButton.text = if (nativeRunCompleted) "Reinject" else "Inject"
+                    setSuccessDetail("The game could not be launched. Native loader was not run.")
+                    return@launch
+                }
+                delay(1000L + delaySeconds * 1000L)
+            }
+            commandRunner.run(command) { result ->
+                if (isFinishing || isDestroyed || selectedLibrary != selected || !licenseVerified) return@run
+                isPreparingLibrary = false
+                loginButton.isEnabled = true
+                setInjectionControlsEnabled(true)
+                val succeeded = result.exitedSuccessfully
+                if (succeeded) nativeRunCompleted = true
+                loginButton.text = if (nativeRunCompleted) "Reinject" else "Inject"
+                val detail = when {
+                    result.timedOut -> "Native loader timed out. Injection not confirmed."
+                    result.error != null -> "Native loader failed: " + result.error
+                    result.exitCode != 0 -> "Native loader exited with code " + result.exitCode
+                    else -> "Native loader returned exit code 0. Check whether the menu appears in-game."
+                }
+                setSuccessDetail(detail)
+                refreshLibraryCardStatus()
+            }
         }
     }
 
