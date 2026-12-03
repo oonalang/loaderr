@@ -20,6 +20,7 @@ internal object EthnirPanel {
     const val CATALOG = BASE + "/online-release.php?action=catalog"
     const val CONNECT = BASE + "/connect.php"
     const val GAME = "CODMGR"
+    const val GAME_PACKAGE = "com.garena.game.codm"
     const val BUILD = "1"
     const val MAX_BYTES = 64L * 1024 * 1024
     private const val KEY_ID = "0852889cfc586045360d90b2576a0e1553419397fa20580eb42d4312de0b419f"
@@ -177,7 +178,7 @@ internal object EthnirPanel {
                 label.length !in 2..40 || label.any { it.isISOControl() || it == '<' || it == '>' })
                 throw IOException("Invalid category")
             val row = JSONObject().put("EDITION", id).put("NAME", label).put("TYPE", GAME)
-                .put("ARCH", "64bit").put("STATUS", "UNPUBLISHED")
+                .put("ARCH", "64bit").put("GAME", GAME_PACKAGE).put("STATUS", "UNPUBLISHED")
             if (category.getBoolean("published")) {
                 val m = manifest(id)
                 if (m.getString("name") != name || m.getString("release_id") != category.getString("release_id") ||
@@ -193,6 +194,30 @@ internal object EthnirPanel {
         }
         if (revision() != rev) throw IOException("Catalog changed; refresh and try again")
         return JSONObject().put("DATA", rows).put("REVISION", rev)
+    }
+
+
+    fun verifyCachedRelease(edition: String, expectedRelease: String, file: File) {
+        val manifest = manifest(edition)
+        if (manifest.getString("status") != "active" || manifest.getString("release_id") != expectedRelease)
+            throw IOException("This release was changed or disabled. Refresh the library list.")
+        val expectedSize = manifest.getLong("size")
+        if (!file.isFile || file.length() != expectedSize)
+            throw IOException("The downloaded library is missing or incomplete.")
+        val digest = MessageDigest.getInstance("SHA-256")
+        var readTotal = 0L
+        file.inputStream().use { input ->
+            val buffer = ByteArray(16384)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                readTotal += read
+                if (readTotal > expectedSize) throw IOException("Downloaded library has changed.")
+                digest.update(buffer, 0, read)
+            }
+        }
+        if (readTotal != expectedSize || hex(digest.digest()) != manifest.getString("sha256"))
+            throw IOException("Downloaded library failed verification. Download it again.")
     }
 
     fun download(edition: String, expectedRelease: String, destination: File, progress: (Int) -> Unit) {
