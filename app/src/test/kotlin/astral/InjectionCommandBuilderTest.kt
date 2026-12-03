@@ -2,6 +2,7 @@ package astral.loader
 
 import java.io.File
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class InjectionCommandBuilderTest {
@@ -26,5 +27,29 @@ class InjectionCommandBuilderTest {
         assertTrue(command.contains("com.example.game"))
         assertTrue(command.contains("libexternal.so"))
         assertTrue(command.contains("test-key"))
+    }
+    @Test
+    fun rejectsMissingRuntimeKey() {
+        val library = SelectedLibrary(
+            architecture = "64bit",
+            gamePackage = "com.example.game"
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            InjectionCommandBuilder.build(File("cache"), library, "libexternal.so", "1", false)
+        }
+    }
+
+    @Test
+    fun quotesRuntimeArguments() {
+        val library = SelectedLibrary(
+            architecture = "64bit",
+            gamePackage = "com.example.game",
+            jniKey = "quoted key"
+        )
+        val command = InjectionCommandBuilder.build(
+            File("cache folder"), library, "libexternal.so", "1", false
+        )
+        assertTrue(command.contains("'quoted key'"))
+        assertTrue(command.contains("cache folder/libexternal.so'"))
     }
 }
