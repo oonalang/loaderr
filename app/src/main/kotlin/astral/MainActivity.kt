@@ -1824,54 +1824,59 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun injectLibrary(libraryFileName: String) {
-        val appCacheDir = cacheDir.absolutePath
-        val outputFile = File(appCacheDir, libraryFileName)
-        if (!outputFile.exists() || outputFile.length().toInt() != remoteLibrarySize) {
+        val current = selectedLibrary
+        if (current.jniKey.isBlank()) {
+            setSuccessDetail("The ETHNIR release has no verified native loader KEY. Injection is unavailable.")
+            loginButton.isEnabled = true
             return
         }
-
-        val cacheDirectory = File(cacheDir.absolutePath)
-        cacheDirectory.setReadable(true, false)
-        cacheDirectory.setWritable(true, false)
-        cacheDirectory.setExecutable(true, false)
-        cacheDirectory.listFiles()?.forEach { file ->
-            file.setExecutable(true, false)
-        }
-        if (!isLibraryReady()) {
-            resetLoginState("FAILED TO LOAD RUNTIME LIBRARY", focusKey = false)
+        val libraryFile = File(cacheDir, libraryFileName)
+        if (!libraryFile.isFile || libraryFile.length() == 0L) {
+            setSuccessDetail("Native library is missing. Download the release again.")
+            loginButton.isEnabled = true
             return
         }
-        val injectionCommand = InjectionCommandBuilder.build(
-            cacheDirectory = cacheDirectory,
-            library = selectedLibrary,
-            libraryFileName = libraryFileName,
-            injectionMethod = injectionMethod,
-            hasRootAccess = commandRunner.hasRootAccess()
-        )
-        if (loaderPreferences.isAutoMode()) {
-            launchGame(selectedLibrary.gamePackage)
-            lifecycleScope.launch(Dispatchers.Main) {
-                delay(1000)
-                delay(delaySeconds * 1000L)
-                commandRunner.run(injectionCommand)
-                scheduleInjectionStatus()
+        loginButton.isEnabled = false
+        lifecycleScope.launch(Dispatchers.IO) {
+            val command = runCatching {
+                assetExtractor.extractAll()
+                InjectionCommandBuilder.build(
+                    cacheDirectory = cacheDir,
+                    library = current,
+                    libraryFileName = libraryFileName,
+                    injectionMethod = injectionMethod,
+                    hasRootAccess = commandRunner.hasRootAccess()
+                )
             }
-        } else {
-            commandRunner.run(injectionCommand)
-            scheduleInjectionStatus()
+            withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed || selectedLibrary != current) return@withContext
+                command.fold(
+                    onSuccess = { cmd ->
+                        commandRunner.run(cmd) { result ->
+                            if (!isFinishing && !isDestroyed && selectedLibrary == current) {
+                                showNativeLoaderResult(result)
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        setSuccessDetail(error.message ?: "Native command could not be created.")
+                        loginButton.isEnabled = true
+                    }
+                )
+            }
         }
     }
 
-    private fun scheduleInjectionStatus() {
-        lifecycleScope.launch(Dispatchers.Main) {
-            delay(3000)
-            showToast("Injection completed")
-            loginButton.text = "Inject again"
-            delay(5000)
-            loginButton.text = "Inject again"
-            loginButton.isEnabled = true
-            setInjectionControlsEnabled(true)
+    private fun showNativeLoaderResult(result: CommandRunner.ExecutionResult) {
+        loginButton.isEnabled = true
+        val message = when {
+            result.timedOut -> "Native loader timed out. No module load was confirmed."
+            result.error != null -> "Native loader failed: " + result.error
+            result.exitCode != 0 -> "Native loader exited with code " + result.exitCode
+            else -> "Native loader exited successfully, but the module load is unverified."
         }
+        setSuccessDetail(message)
+        loginButton.text = "Retry loader"
     }
 
     private fun launchGame(packageName: String): Boolean {
