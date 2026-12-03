@@ -9,7 +9,9 @@ data class SelectedLibrary(
     val architecture: String = "",
     val jniKey: String = "",
     val gamePackage: String = "",
-    val type: String = ""
+    val type: String = "",
+    val edition: String = "",
+    val releaseId: String = ""
 ) {
     companion object {
         fun fromJson(json: JSONObject): SelectedLibrary {
@@ -20,7 +22,9 @@ data class SelectedLibrary(
                 architecture = json.optString("ARCH"),
                 jniKey = json.optString("KEY"),
                 gamePackage = json.optString("GAME"),
-                type = json.optString("TYPE")
+                type = json.optString("TYPE"),
+                edition = json.optString("EDITION"),
+                releaseId = json.optString("RELEASE_ID")
             )
         }
     }
