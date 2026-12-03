@@ -1,19 +1,21 @@
-# SHAI Loader
+# SHAI Loader — SHAI catalog runtime branch
 
-Android app built with Kotlin and the Android SDK.
+Android/Kotlin loader with the original SHAI catalog and native-loader command path.
 
 ## Build
 
-JDK 17 and Android SDK 35 are required.
+JDK 17 and Android SDK 35 are required. Run `./gradlew testDebugUnitTest assembleDebug`, or use the **SHAI Loader Android build** GitHub Action on `shaii-injection-fix`.
 
-Run `./gradlew assembleDebug`. Find the APK in `app/build/outputs/apk/debug/`.
+## Server and runtime behavior
 
-## License and catalog
+This branch uses `https://shaii.x10.mx/loader/catalog` (with `/Loader/index.php` as the original fallback) and `https://shaii.x10.mx/connect`. The catalog is Base64-encoded JSON containing `DATA` entries with `NAME`, `TYPE`, `GAME`, `ARCH`, `KEY`, and `DOWNLOAD`. The runtime `KEY`, game package, architecture and library download come from the **same SHAI catalog entry**. This branch does **not** combine ETHNIR releases with SHAI loader keys.
 
-The loader reads `GET https://shaii.x10.mx/loader/catalog` and attempts `/Loader/index.php` if the primary route fails. License validation uses `POST https://shaii.x10.mx/connect`.
+The flow is Redeem → Choose library → Download ELF → Prepare native assets → Inject. After the native loader exits successfully, the action changes to Reinject; a zero exit code alone does not prove the game loaded the library.
 
-The panel must have the `loader_catalog` table and an active library entry. A valid license key is required to proceed. Keep database and signing credentials outside the repository.
+The loader uses the existing original native assets. This branch validates missing catalog fields, guards against incomplete files, performs potentially slow file operations off the UI thread, and reports exit codes and categorized errors. Auto mode requests a game launch first; manual mode only runs the selected native command. VPN interfaces are not blocked; HTTPS remains required.
 
-## Audio
+## Constraints
 
-Screen sounds use Android media volume. The initial screen uses pencil and paper cues. Verified screens use sounds matching the selected theme.
+The live SHAI endpoint could not be queried in the development environment. A catalog entry without a real `KEY` cannot be used. Injection depends on OS process permissions and the target application's runtime environment. Neither success on a real device nor CSpace compatibility is established by APK compilation.
+
+The bundled ARM/ARM64 native-loader binaries are unchanged. Keep any release signing keys outside public Git repositories.
