@@ -11,6 +11,18 @@ object InjectionCommandBuilder {
         injectionMethod: String,
         hasRootAccess: Boolean
     ): String {
+        require(library.gamePackage.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) {
+            "Game package is missing or invalid"
+        }
+        require(library.jniKey.isNotBlank() && !library.jniKey.any { it.isISOControl() }) {
+            "Signed release does not contain a usable native loader key"
+        }
+        require(libraryFileName.matches(Regex("[A-Za-z0-9_.-]+\\.so"))) {
+            "Invalid native library name"
+        }
+        require(library.architecture == "32bit" || library.architecture == "64bit") {
+            "Unsupported native library architecture"
+        }
         val rootArgument = when {
             injectionMethod == "2" -> ""
             injectionMethod == "3" -> ObfuscatedTextDecoder.decode(FORCED_ROOT_TOKEN)
@@ -19,7 +31,8 @@ object InjectionCommandBuilder {
         }
 
         val packageTarget = ObfuscatedTextDecoder.decode(PACKAGE_TARGET_TOKEN)
-        val libraryPath = "${ObfuscatedTextDecoder.decode(LIBRARY_PATH_PREFIX_TOKEN)}${cacheDirectory.absolutePath}/$libraryFileName"
+        val libraryPath = ObfuscatedTextDecoder.decode(LIBRARY_PATH_PREFIX_TOKEN) +
+            shellArg(File(cacheDirectory, libraryFileName).absolutePath)
         val keyEntry = ObfuscatedTextDecoder.decode(KEY_ENTRY_TOKEN)
         val loaderName = when (library.architecture.lowercase()) {
             "32bit" -> ObfuscatedTextDecoder.decode(LOADER_32_TOKEN)
@@ -27,8 +40,10 @@ object InjectionCommandBuilder {
         }
         val loaderPath = "${cacheDirectory.absolutePath}/$loaderName"
 
-        return "$loaderPath $packageTarget ${library.gamePackage} $libraryPath $keyEntry ${library.jniKey} $rootArgument"
+        return "${shellArg(loaderPath)} $packageTarget ${shellArg(library.gamePackage)} $libraryPath $keyEntry ${shellArg(library.jniKey)} $rootArgument"
     }
+
+    private fun shellArg(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
 
     private const val ROOT_TOKEN = "995458a788"
     private const val FORCED_ROOT_TOKEN = "995458a788274bc8175051c9917764dc9aca3eccef6f4f36be47ae4e44"
