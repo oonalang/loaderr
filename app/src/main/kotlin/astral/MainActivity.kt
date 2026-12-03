@@ -62,8 +62,8 @@ import com.google.android.material.button.MaterialButton
 class MainActivity : AppCompatActivity() {
 
     private companion object {
-        const val SERVER_LIST_URL = "https://shaii.x10.mx/loader/catalog"
-        const val PANEL_URL = "https://shaii.x10.mx/connect"
+        const val SERVER_LIST_URL = EthnirPanel.CATALOG
+        const val PANEL_URL = EthnirPanel.CONNECT
         const val STORE_URL = "https://ethnir-storefront.vercel.app/#home"
         const val SHOP_URL = "https://shaistore.vercel.app"
         const val LIBRARY_FILE_NAME = "libexternal.so"
@@ -144,6 +144,9 @@ class MainActivity : AppCompatActivity() {
     private var restoredFromState = false
     private var redemptionInFlight = false
     private var catalogLoading = false
+    private var lastRevision = ""
+    private var refreshInFlight = false
+    private var catalogPoll: kotlinx.coroutines.Job? = null
     private var notebookFraction = 0f
     private var themeAnimator: ValueAnimator? = null
     private var themeDialog: ClayChoiceDialog? = null
@@ -334,12 +337,7 @@ class MainActivity : AppCompatActivity() {
 
         loginButton.setOnClickListener {
             sounds.play(if (licenseVerified) ShaiSounds.Cue.CLAY_TAP else ShaiSounds.Cue.PAPER)
-            if (isReadyToInject) {
-                injectLibrary(LIBRARY_FILE_NAME)
-                showToast("Injecting, please wait...")
-                loginButton.isEnabled = false
-                setInjectionControlsEnabled(false)
-            } else if (licenseVerified) {
+            if (licenseVerified) {
                 if (isPreparingLibrary) {
                     showToast("Preparing your library…")
                 } else if (selectedLibrary.name.isBlank() || selectedLibrary.type != redeemedGame) {
@@ -581,8 +579,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearAuthenticatedPhase() {
         setSignedInControlsVisible(false)
-        setInjectionControlsEnabled(true)
+        setInjectionControlsEnabled(false)
         licenseVerified = false
+        lastRevision = ""
         redemptionInFlight = false
         authenticatedLibrary = null
         redeemedGame = null
@@ -976,10 +975,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadLibraryCatalog() {
         lifecycleScope.launch {
-            val root = catalogClient.load().getOrElse { _ ->
-                Toast.makeText(this@MainActivity, "Failed to load servers data", Toast.LENGTH_SHORT).show()
+            val root = catalogClient.load().getOrElse { error ->
+                Toast.makeText(this@MainActivity, error.message ?: "Failed to load panel catalog", Toast.LENGTH_SHORT).show()
+                if (!licenseVerified && !redemptionInFlight) { loginButton.isEnabled = true; maybeAutoLogin() }
                 return@launch
             }
+            lastRevision = root.optString("REVISION")
 
             val meta = root.optJSONObject("META")
             if (meta != null) {
@@ -1081,9 +1082,50 @@ class MainActivity : AppCompatActivity() {
             openStore()
         }
 
+        libraryCount.contentDescription = "Tap to refresh panel libraries"
+        libraryCount.setOnClickListener { refreshEthnirCatalog(true) }
         refreshLibraryDrawer()
     }
 
+    private fun refreshEthnirCatalog(force: Boolean = false) {
+        if (!licenseVerified || redemptionInFlight || isPreparingLibrary || refreshInFlight) return
+        refreshInFlight = true
+        val currentKey = redeemedKey
+        lifecycleScope.launch {
+            try {
+                val rev = catalogClient.revision().getOrThrow()
+                if (!force && rev == lastRevision) return@launch
+                val root = catalogClient.load().getOrThrow()
+                if (!licenseVerified || redeemedKey != currentKey || isPreparingLibrary) return@launch
+                val items = root.getJSONArray("DATA")
+                val previous = selectedLibrary
+                allLibraries.clear()
+                for (i in 0 until items.length()) allLibraries.add(items.getJSONObject(i))
+                lastRevision = root.getString("REVISION")
+                filterLibraries(false)
+                val current = allLibraries.firstOrNull { it.optString("EDITION") == previous.edition }
+                if (previous.edition.isNotBlank() && current != null && LibraryMetadata.isActive(current)) {
+                    handleSelectedJsonData(current)
+                    if (previous.releaseId != selectedLibrary.releaseId) hideSuccessDetail()
+                } else {
+                    selectedLibrary = SelectedLibrary()
+                    isReadyToInject = false
+                    libraryCardSurface.selected = false
+                    tv(R.id.library_name).text = "Choose your library"
+                    tv(R.id.library_game).text = EthnirPanel.GAME
+                    tv(R.id.library_version).visibility = View.GONE
+                    loginButton.text = if (filteredLibraries.isEmpty()) "No libraries available" else "Choose library"
+                    loginButton.isEnabled = filteredLibraries.isNotEmpty()
+                    hideSuccessDetail()
+                    refreshLibraryCardStatus()
+                }
+                refreshLibraryDrawer()
+                if (force) showToast("Panel catalog refreshed")
+            } catch (error: Exception) {
+                if (force) showToast(error.message ?: "Panel refresh failed")
+            } finally { refreshInFlight = false }
+        }
+    }
 
     private fun drawerClosedX(): Float {
         val params = libraryDrawer.layoutParams as? ViewGroup.MarginLayoutParams
@@ -1271,7 +1313,7 @@ class MainActivity : AppCompatActivity() {
                 applyPill(this, available, phaseProgress >= .5f)
             }
 
-            val selected = available && name == selectedLibrary.name
+            val selected = available && library.optString("EDITION") == selectedLibrary.edition
             val rowSurface = PhaseSurfaceDrawable(this, PhaseSurfaceDrawable.Kind.ROW)
             rowSurface.phase = phaseProgress
             rowSurface.selected = selected
@@ -1355,7 +1397,7 @@ class MainActivity : AppCompatActivity() {
             showToast("This library is not assigned to your redeemed game")
             return
         }
-        val switchedWithinGame = licenseVerified && selectedLibrary.name != nextLibrary.name
+        val switchedWithinGame = licenseVerified && (selectedLibrary.edition != nextLibrary.edition || selectedLibrary.releaseId != nextLibrary.releaseId)
         selectedLibrary = nextLibrary
         val maintenance = !LibraryMetadata.isActive(jsonObject)
         findViewById<TextView>(R.id.library_name).text = selectedLibrary.name
@@ -1423,6 +1465,8 @@ class MainActivity : AppCompatActivity() {
         val key = redeemedKey ?: return
         val game = redeemedGame ?: return
         val targetName = selectedLibrary.name
+        val targetEdition = selectedLibrary.edition
+        val targetRelease = selectedLibrary.releaseId
         isPreparingLibrary = true
         refreshLibraryCardStatus()
         loginButton.text = "Verifying…"
@@ -1431,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             val result = licenseValidator.validate(key, PANEL_URL, game)
             withContext(Dispatchers.Main) {
-                if (targetName != selectedLibrary.name || !licenseVerified) return@withContext
+                if (targetEdition != selectedLibrary.edition || targetRelease != selectedLibrary.releaseId || !licenseVerified) return@withContext
                 if (!licenseValidator.isSuccess(result)) {
                     resetLoginState(result)
                 } else {
@@ -1497,18 +1541,13 @@ class MainActivity : AppCompatActivity() {
             val game = redemption.optString("game")
             val catalog = redemption.optJSONObject("catalog")
             val items = catalog?.optJSONArray("DATA")
-            val validationResult = licenseValidator.validate(licenseKey, PANEL_URL, game)
             withContext(Dispatchers.Main) {
                 catalogLoading = false
-                if (!licenseValidator.isSuccess(validationResult)) {
-                    redemptionInFlight = false
-                    resetLoginState(validationResult)
-                    return@withContext
-                }
                 if (items == null) {
                     resetLoginState("Invalid library catalog response")
                     return@withContext
                 }
+                lastRevision = catalog?.optString("REVISION").orEmpty()
                 allLibraries.clear()
                 for (i in 0 until items.length()) {
                     val item = items.optJSONObject(i) ?: continue
@@ -1546,7 +1585,7 @@ class MainActivity : AppCompatActivity() {
                 animateToPhase(1f)
 
                 setSignedInControlsVisible(true)
-                setInjectionControlsEnabled(true)
+                setInjectionControlsEnabled(false)
                 if (filteredLibraries.isEmpty()) {
                     setSuccessDetail(
                         "No active libraries are currently published for ${redemption.optString("game_label", game)}."
@@ -1688,53 +1727,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun proceedWithDownload() {
-        val currentLibrary = selectedLibrary.name
+        val selected = selectedLibrary
+        if (selected.type != redeemedGame || selected.edition.isBlank() || selected.releaseId.isBlank()) {
+            resetLoginState("No published release selected", focusKey = false)
+            return
+        }
         isPreparingLibrary = true
-        refreshLibraryCardStatus()
+        loginButton.isEnabled = false
         librarySpinner.isEnabled = false
-        if (selectedLibrary.type != redeemedGame) {
-            resetLoginState("This library is not assigned to your key", focusKey = false)
-            return
-        }
-        if (selectedLibrary.downloadUrl.isBlank()) {
-            resetLoginState("Library download URL unavailable", focusKey = false)
-            return
-        }
-
-        val detectedVpn = SplashActivity.getDetectedVPN()
-        if (detectedVpn == null) {
-            downloadLibraryIfNeeded(this@MainActivity, selectedLibrary.downloadUrl, LIBRARY_FILE_NAME) { success, failure ->
-                if (currentLibrary != selectedLibrary.name || !licenseVerified) return@downloadLibraryIfNeeded
-                if (success) {
-                    showToast("Download successful")
-                    assetExtractor.extractAll()
-                    if (!isLibraryReady()) {
-                        resetLoginState("FAILED TO LOAD RUNTIME LIBRARY", focusKey = false)
-                        isReadyToInject = false
-                        isPreparingLibrary = false
-                        refreshLibraryCardStatus()
-                    } else {                            lifecycleScope.launch(Dispatchers.Main) {
-                            delay(2500)
-                            if (currentLibrary != selectedLibrary.name || !licenseVerified) return@launch
-                            loginButton.text = "Inject"
-                            setSuccessDetail("$currentLibrary is ready. Tap Inject when you are ready.")
-                            showToast("Ready to inject")
-
-
-                            sounds.play(ShaiSounds.Cue.READY)
-                            loginButton.isEnabled = true
-                            setInjectionControlsEnabled(true)
-                            isReadyToInject = true
-                            isPreparingLibrary = false
-                            librarySpinner.isEnabled = true
-                            refreshLibraryCardStatus()
-                        }
+        progressBar.visibility = View.VISIBLE
+        progressBar.progress = 0
+        refreshLibraryCardStatus()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val directory = File(filesDir, "verified-releases")
+                    if (!directory.isDirectory && !directory.mkdirs()) throw java.io.IOException("Cannot create release directory")
+                    val destination = File(directory, selected.edition + ".so")
+                    EthnirPanel.download(selected.edition, selected.releaseId, destination) { percent ->
+                        runOnUiThread { if (!isDestroyed && isPreparingLibrary) progressBar.progress = percent }
                     }
-                } else {
-                    resetLoginState(failure ?: "FAILED TO DOWNLOAD, RETRY AGAIN.", focusKey = false)
-                    isReadyToInject = false
                 }
             }
+            if (!licenseVerified || selectedLibrary.edition != selected.edition ||
+                selectedLibrary.releaseId != selected.releaseId) return@launch
+            progressBar.visibility = View.GONE
+            isPreparingLibrary = false
+            isReadyToInject = false
+            librarySpinner.isEnabled = true
+            loginButton.isEnabled = true
+            loginButton.text = "Download again"
+            refreshLibraryCardStatus()
+            result.fold(onSuccess = {
+                setSuccessDetail(selected.name + " downloaded and verified. Runtime metadata is not provided by the ETHNIR panel.")
+                showToast("Release verified")
+                sounds.play(ShaiSounds.Cue.READY)
+            }, onFailure = {
+                setSuccessDetail(it.message ?: "Unable to verify release")
+                showToast("Release download failed")
+            })
         }
     }
 
@@ -1865,6 +1896,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        catalogPoll = lifecycleScope.launch {
+            while (true) {
+                delay(15000)
+                refreshEthnirCatalog()
+            }
+        }
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         sounds.start()
         greetingClock.start()
@@ -1872,6 +1909,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        catalogPoll?.cancel()
+        catalogPoll = null
         greetingClock.stop()
         sounds.stop()
         if (::headlineView.isInitialized) headlineView.stopRotation()
