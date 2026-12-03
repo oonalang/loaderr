@@ -104,7 +104,8 @@ class MainActivity : AppCompatActivity() {
     private val sounds by lazy { ShaiSounds(this) }
     private val licenseValidator by lazy { PanelLicenseValidator(contentResolver) }
     private val assetExtractor by lazy { AssetExtractor(assets, cacheDir) }
-    private var isReadyToInject: Boolean = false
+    private var isReadyToLaunch: Boolean = false
+    private var hasLaunchedGame = false
     private var remoteLibrarySize: Int = 0
     private var selectedLibrary = SelectedLibrary()
     private var delaySeconds: Int = 0
@@ -340,6 +341,8 @@ class MainActivity : AppCompatActivity() {
             if (licenseVerified) {
                 if (isPreparingLibrary) {
                     showToast("Preparing your library…")
+                } else if (isReadyToLaunch) {
+                    launchVerifiedGame()
                 } else if (selectedLibrary.name.isBlank() || selectedLibrary.type != redeemedGame) {
                     showToast("Choose a library for your redeemed key")
                     setSuccessDetail("Choose a library from the list, then tap Prepare library.")
@@ -607,7 +610,8 @@ class MainActivity : AppCompatActivity() {
         filteredLibraries.clear()
         if (::librarySpinner.isInitialized) updateSpinnerWithFilteredData()
         refreshLibraryDrawer()
-        isReadyToInject = false
+        isReadyToLaunch = false
+        hasLaunchedGame = false
         findViewById<View>(R.id.license_section).visibility = View.VISIBLE
         findViewById<View>(R.id.success_section).visibility = View.GONE
         hideSuccessDetail()
@@ -756,7 +760,7 @@ class MainActivity : AppCompatActivity() {
                 text = when {
                     selectedLibrary.name.isBlank() && !licenseVerified -> "KEY REQUIRED"
                     selectedLibrary.name.isBlank() -> "CHOOSE LIBRARY"
-                    isReadyToInject -> "READY"
+                    isReadyToLaunch -> "READY"
                     isPreparingLibrary -> "PREPARING"
                     else -> "SELECTED"
                 }
@@ -1034,7 +1038,7 @@ class MainActivity : AppCompatActivity() {
         val label = when {
             !licenseVerified -> "KEY REQUIRED"
             selectedLibrary.name.isBlank() -> "CHOOSE LIBRARY"
-            isReadyToInject -> "READY"
+            isReadyToLaunch -> "READY"
             isPreparingLibrary -> "PREPARING"
             else -> "SELECTED"
         }
@@ -1109,7 +1113,8 @@ class MainActivity : AppCompatActivity() {
                     if (previous.releaseId != selectedLibrary.releaseId) hideSuccessDetail()
                 } else {
                     selectedLibrary = SelectedLibrary()
-                    isReadyToInject = false
+                    isReadyToLaunch = false
+                    hasLaunchedGame = false
                     libraryCardSurface.selected = false
                     tv(R.id.library_name).text = "Choose your library"
                     tv(R.id.library_game).text = EthnirPanel.GAME
@@ -1412,7 +1417,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.library_status).apply {
             text = when {
                 maintenance -> "OFFLINE"
-                isReadyToInject -> "READY"
+                isReadyToLaunch -> "READY"
                 licenseVerified -> "SELECTED"
                 else -> "AVAILABLE"
             }
@@ -1426,14 +1431,16 @@ class MainActivity : AppCompatActivity() {
         }
         if (maintenance) {
             isPreparingLibrary = false
-            isReadyToInject = false
+            isReadyToLaunch = false
             loginButton.text = "Unavailable"
             loginButton.isEnabled = false
         } else {
             loginButton.isEnabled = true
             if (licenseVerified) {
-                loginButton.text = if (isReadyToInject) "Inject" else "Prepare library"
-            } else if (!isReadyToInject) {
+                loginButton.text = if (isReadyToLaunch) {
+                    if (hasLaunchedGame) "Launch again" else "Launch game"
+                } else "Prepare library"
+            } else if (!isReadyToLaunch) {
                 loginButton.text = "Redeem key"
             }
         }
@@ -1445,7 +1452,8 @@ class MainActivity : AppCompatActivity() {
         if (switchedWithinGame) {
 
             isPreparingLibrary = false
-            isReadyToInject = false
+            isReadyToLaunch = false
+            hasLaunchedGame = false
             remoteLibrarySize = 0
             File(cacheDir, LIBRARY_FILE_NAME).delete()
             hideSuccessDetail()
@@ -1453,7 +1461,7 @@ class MainActivity : AppCompatActivity() {
             loginButton.isEnabled = true
         } else if (licenseVerified) {
             hideSuccessDetail()
-            if (!isReadyToInject) {
+            if (!isReadyToLaunch) {
                 loginButton.text = "Prepare library"
                 loginButton.isEnabled = true
             }
@@ -1660,7 +1668,7 @@ class MainActivity : AppCompatActivity() {
         licenseKeyInput.isEnabled = true
         librarySpinner.isEnabled = true
         setInjectionControlsEnabled(true)
-        isReadyToInject = false
+        isReadyToLaunch = false
         if (focusKey) {
             revealKeyEntry()
         }
@@ -1753,19 +1761,69 @@ class MainActivity : AppCompatActivity() {
                 selectedLibrary.releaseId != selected.releaseId) return@launch
             progressBar.visibility = View.GONE
             isPreparingLibrary = false
-            isReadyToInject = false
             librarySpinner.isEnabled = true
             loginButton.isEnabled = true
-            loginButton.text = "Download again"
-            refreshLibraryCardStatus()
             result.fold(onSuccess = {
-                setSuccessDetail(selected.name + " downloaded and verified. Runtime metadata is not provided by the ETHNIR panel.")
+                isReadyToLaunch = true
+                hasLaunchedGame = false
+                loginButton.text = "Launch game"
+                setSuccessDetail(selected.name + " verified. Tap Launch game to open CODM Garena.")
                 showToast("Release verified")
                 sounds.play(ShaiSounds.Cue.READY)
             }, onFailure = {
+                isReadyToLaunch = false
+                hasLaunchedGame = false
+                loginButton.text = "Retry download"
                 setSuccessDetail(it.message ?: "Unable to verify release")
                 showToast("Release download failed")
             })
+            refreshLibraryCardStatus()
+        }
+    }
+
+    private fun launchVerifiedGame() {
+        if (!licenseVerified || isPreparingLibrary || !isReadyToLaunch) return
+        val selected = selectedLibrary
+        val key = redeemedKey ?: return
+        val game = redeemedGame ?: return
+        if (selected.edition.isBlank() || selected.releaseId.isBlank() || selected.gamePackage.isBlank()) {
+            setSuccessDetail("No game launch target is configured for this release.")
+            return
+        }
+        isPreparingLibrary = true
+        loginButton.isEnabled = false
+        loginButton.text = "Checking release…"
+        lifecycleScope.launch {
+            val check = withContext(Dispatchers.IO) {
+                runCatching {
+                    val validation = licenseValidator.validate(key, PANEL_URL, game)
+                    if (!licenseValidator.isSuccess(validation))
+                        throw java.io.IOException(validation)
+                    val cachedFile = File(File(filesDir, "verified-releases"), selected.edition + ".so")
+                    EthnirPanel.verifyCachedRelease(selected.edition, selected.releaseId, cachedFile)
+                }
+            }
+            if (!licenseVerified || selectedLibrary.edition != selected.edition ||
+                selectedLibrary.releaseId != selected.releaseId || redeemedKey != key) return@launch
+            isPreparingLibrary = false
+            loginButton.isEnabled = true
+            check.fold(
+                onSuccess = {
+                    if (launchGame(selected.gamePackage)) {
+                        hasLaunchedGame = true
+                        loginButton.text = "Launch again"
+                        setSuccessDetail("CODM Garena launch requested. The verified library was not injected.")
+                    } else {
+                        loginButton.text = if (hasLaunchedGame) "Launch again" else "Launch game"
+                        setSuccessDetail("Unable to open CODM Garena. Check that the game is installed.")
+                    }
+                },
+                onFailure = { error ->
+                    loginButton.text = if (hasLaunchedGame) "Launch again" else "Launch game"
+                    setSuccessDetail(error.message ?: "Release verification failed. Try again.")
+                }
+            )
+            refreshLibraryCardStatus()
         }
     }
 
