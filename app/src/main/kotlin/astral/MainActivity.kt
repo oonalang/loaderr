@@ -1828,7 +1828,8 @@ class MainActivity : AppCompatActivity() {
                 val detail = when {
                     result.timedOut -> "Native loader timed out. Injection not confirmed."
                     result.error != null -> "Native loader failed: " + result.error
-                    result.exitCode != 0 -> "Native loader exited with code " + result.exitCode
+                    result.exitCode != 0 -> "Native loader exited with code " + result.exitCode +
+                        (result.diagnostic?.let { " — " + it } ?: "")
                     else -> "Native loader returned exit code 0. Check whether the menu appears in-game."
                 }
                 setSuccessDetail(detail)
