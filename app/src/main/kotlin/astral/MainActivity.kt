@@ -515,16 +515,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         hideKeyboard()
-        val detectedVpn = SplashActivity.getDetectedVPN()
-        if (detectedVpn != null) {
-            SplashActivity.showDialog(
-                this,
-                "VPN DETECTED",
-                "Detected VPN Interface:\n$detectedVpn\n\nPlease disable your VPN and try again."
-            )
-        } else {
-            validateLicense(licenseKey)
-        }
+        validateLicense(licenseKey)
     }
 
     private fun forgetRememberedKey() {
