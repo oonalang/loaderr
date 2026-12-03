@@ -194,4 +194,47 @@ internal object EthnirPanel {
         if (revision() != rev) throw IOException("Catalog changed; refresh and try again")
         return JSONObject().put("DATA", rows).put("REVISION", rev)
     }
+
+    fun download(edition: String, expectedRelease: String, destination: File, progress: (Int) -> Unit) {
+        val m = manifest(edition)
+        if (m.getString("status") != "active" || m.getString("release_id") != expectedRelease)
+            throw IOException("Release changed or is unavailable. Refresh the library list.")
+        val size = m.getLong("size")
+        val digest = MessageDigest.getInstance("SHA-256")
+        val temporary = File.createTempFile("ethnir-", ".part", destination.parentFile)
+        try {
+            val conn = connection(m.getString("download_url"))
+            try {
+                if (conn.responseCode != 200) throw IOException("Release download HTTP " + conn.responseCode)
+                if (conn.contentLengthLong >= 0 && conn.contentLengthLong != size)
+                    throw IOException("Release length mismatch")
+                var total = 0L
+                var previous = -1
+                conn.inputStream.use { input ->
+                    temporary.outputStream().use { output ->
+                        val buffer = ByteArray(16384)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > size) throw IOException("Release exceeds signed size")
+                            digest.update(buffer, 0, count)
+                            output.write(buffer, 0, count)
+                            val value = (total * 100 / size).toInt()
+                            if (value != previous) { previous = value; progress(value) }
+                        }
+                    }
+                }
+                if (total != size || hex(digest.digest()) != m.getString("sha256"))
+                    throw IOException("Release integrity verification failed")
+            } finally { conn.disconnect() }
+            val fresh = manifest(edition)
+            if (fresh.getString("status") != "active" ||
+                fresh.getString("release_id") != expectedRelease ||
+                fresh.getString("sha256") != m.getString("sha256") || fresh.getLong("size") != size)
+                throw IOException("Release changed during download")
+            java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } finally { temporary.delete() }
+    }
 }
